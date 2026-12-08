@@ -108,6 +108,19 @@ main{padding:14px 16px 30px;max-width:1600px;margin:0 auto}
 .it.big .it-chk{width:20px;height:20px}
 .it.big .it-chk.on::after{left:6px;top:2px;width:5px;height:10px}
 .chip .dg{font-size:10px;color:var(--soft);border:1px solid var(--line);border-radius:99px;padding:0 6px;flex:none}
+.bar{display:block;width:auto;height:20px;font-size:11px;line-height:20px;text-align:left;padding:0 6px;margin:0 -6px;
+  background:var(--mist);background:color-mix(in srgb, var(--c) 24%, #ffffff);color:var(--ink);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-radius:0;flex:none}
+.bar:hover{filter:brightness(.96)}
+.bar.s{margin-left:0;border-left:3px solid var(--c);border-radius:5px 0 0 5px}
+.bar.e{margin-right:0;border-radius:0 5px 5px 0}
+.bar.s.e{border-radius:5px}
+.bar.w0{margin-left:0}
+.bar.w6{margin-right:0}
+.bar.done{opacity:.5;text-decoration:line-through}
+.bar-sp{height:20px;flex:none}
+.rng-tg{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;color:var(--soft);padding:4px 9px;border:1px solid var(--line);border-radius:7px;cursor:pointer}
+.dp-meta .rng-tg input{border:0;padding:0;width:15px;height:15px;accent-color:#3d3d42}
 .cal-hid{font-size:10.5px;color:var(--soft);text-align:left;padding:1px 4px;border-radius:4px}
 .cal-hid:hover{background:var(--mist);color:var(--ink)}
 .oncal-note{font-size:11.5px;color:var(--soft);margin:-2px 0 12px}
@@ -504,10 +517,12 @@ function weekLabel(mon){
   return { title:`${th.getFullYear()}년 ${th.getMonth()+1}월 ${n}주차`, mtitle:`${th.getMonth()+1}월 ${n}주차`,
            range:`${mon.getMonth()+1}.${mon.getDate()} – ${sun.getMonth()+1}.${sun.getDate()}`, short:`${n}주`, inMonth: th };
 }
-function gcalUrl(title, ds, time){
+function gcalUrl(title, ds, time, endDs){
   const d = parseISO(ds) || todayD();
   let dates;
-  if(time){
+  if(endDs && endDs > ds){
+    dates = iso(d).replace(/-/g,'') + '/' + iso(addD(parseISO(endDs),1)).replace(/-/g,'');
+  }else if(time){
     const [h, mi] = time.split(':').map(Number);
     const s = new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, mi), e = new Date(s.getTime() + 3600000);
     const f = x => `${x.getFullYear()}${p2(x.getMonth()+1)}${p2(x.getDate())}T${p2(x.getHours())}${p2(x.getMinutes())}00`;
@@ -574,7 +589,7 @@ function normDoc(d){
   d.urls = Array.isArray(d.urls) ? d.urls : [];
   d.notes = d.notes || '';
   d.title = d.title || '';
-  if(d.type === 'event'){ d.status = d.status || 'todo'; d.date = d.date || ''; d.time = d.time || ''; d.projectId = d.projectId || ''; }
+  if(d.type === 'event'){ d.status = d.status || 'todo'; d.date = d.date || ''; d.endDate = d.endDate || ''; d.time = d.time || ''; d.projectId = d.projectId || ''; }
   else { d.status = d.status || 'doing'; d.color = d.color || COLORS[0]; d.start = d.start || ''; d.end = d.end || ''; }
   return d;
 }
@@ -614,7 +629,13 @@ function removeDoc(id){
 const isDone = d => d.status === 'done';
 const colorOf = d => d.type === 'project' ? d.color : ((DOCS[d.projectId] && DOCS[d.projectId].color) || '#c4c4c9');
 const byTime = (a,b) => (a.time||'99').localeCompare(b.time||'99') || (a.created - b.created);
-const eventsOn = ds => Object.values(DOCS).filter(d => d.type==='event' && d.date===ds).sort(byTime);
+const isRange = d => !!(d.type === 'event' && d.date && d.endDate && d.endDate > d.date);
+const endOf = d => isRange(d) ? d.endDate : d.date;
+const dayOrder = (a,b) => (isRange(b) - isRange(a)) || (isRange(a) ? a.date.localeCompare(b.date) : 0) || byTime(a,b);
+const eventsOn = ds => Object.values(DOCS).filter(d => d.type==='event' && d.date && (d.date===ds || (isRange(d) && d.date<=ds && ds<=d.endDate))).sort(dayOrder);
+const shortMD = s => { const d = parseISO(s); return d ? `${d.getMonth()+1}.${d.getDate()}` : ''; };
+const rangeLbl = d => `${shortMD(d.date)}–${shortMD(d.endDate)}`;
+const rangeDays = d => Math.round((parseISO(d.endDate) - parseISO(d.date)) / 86400000) + 1;
 const eventsOfProject = pid => Object.values(DOCS).filter(d => d.type==='event' && d.projectId===pid)
   .sort((a,b) => (a.date||'9999').localeCompare(b.date||'9999') || byTime(a,b));
 const projects = () => Object.values(DOCS).filter(d => d.type==='project')
@@ -693,7 +714,8 @@ function chip(d, o){
   const b = el('button','chip' + (o.big ? ' big' : '') + (isDone(d) ? ' done' : ''));
   b.style.setProperty('--c', colorOf(d));
   if(!o.noSt) b.append(el('span','st ' + (d.status || 'todo')));
-  if(o.date) b.append(el('span','tm', d.date ? fmtMD(d.date) : '미정'));
+  if(isRange(d)) b.append(el('span','tm', rangeLbl(d)));
+  else if(o.date) b.append(el('span','tm', d.date ? fmtMD(d.date) : '미정'));
   if(d.time) b.append(el('span','tm', d.time));
   b.append(el('span','t', d.title || '제목 없음'));
   if(o.noSt && d.status === 'doing') b.append(el('span','dg','진행 중'));
@@ -703,7 +725,7 @@ function chip(d, o){
   b.onclick = e => { e.stopPropagation(); openDoc(d.id); };
   return b;
 }
-const onCal = d => !!(d.time || d.projectId);      // 달력에 보일 항목: 시간이 있거나 프로젝트에 묶인 것
+const onCal = d => !!(d.time || d.projectId || isRange(d));      // 달력에 보일 항목: 시간·기간이 있거나 프로젝트에 묶인 것
 function itemRow(d, o){
   o = o || {};
   const r = el('div','it' + (o.big ? ' big' : ''));
@@ -820,8 +842,20 @@ async function renderMonthly(){
     const cal = el('div','cal');
     cal.append(el('div','cal-h',''));
     WD.forEach(w => cal.append(el('div','cal-h', w)));
+    const ranged = Object.values(DOCS).filter(isRange);
     let rowStart = monday(first);
     while(rowStart <= last){
+      // 이 주에 걸친 기간 할 일에 줄(lane)을 배정해 여러 칸에 걸쳐 같은 높이로 이어지게 함
+      const wsI = iso(rowStart), weI = iso(addD(rowStart, 6));
+      const rs = ranged.filter(r => r.date <= weI && r.endDate >= wsI)
+        .sort((a,b) => a.date.localeCompare(b.date) || b.endDate.localeCompare(a.endDate) || a.created - b.created);
+      const laneEnd = [], laneOf = {};
+      rs.forEach(r => {
+        const st = r.date < wsI ? wsI : r.date;
+        let L = laneEnd.findIndex(e => e < st);
+        if(L < 0){ L = laneEnd.length; laneEnd.push(''); }
+        laneEnd[L] = r.endDate > weI ? weI : r.endDate; laneOf[r.id] = L;
+      });
       const wl = weekLabel(rowStart);
       const ws = new Date(rowStart);
       const wbtn = el('button','cal-w' + (wl.inMonth.getMonth()===m ? '' : ' dim'), wl.short);
@@ -834,7 +868,18 @@ async function renderMonthly(){
         const nb = el('button','n', d.getDate()); nb.title = '데일리로 이동'; nb.onclick = () => setView('day', d);
         const plus = el('button','cal-plus','+'); plus.title = '할 일 추가';
         top.append(nb, plus); cell.append(top);
-        const all = eventsOn(ds), evs = all.filter(onCal), hid = all.filter(e => !onCal(e));
+        for(let L=0; L<laneEnd.length; L++){
+          const r = rs.find(x => laneOf[x.id] === L && x.date <= ds && ds <= x.endDate);
+          if(!r){ cell.append(el('div','bar-sp')); continue; }
+          const st = ds === r.date, en = ds === r.endDate;
+          const bar = el('button','bar' + (st ? ' s' : '') + (en ? ' e' : '') + (i===0 ? ' w0' : '') + (i===6 ? ' w6' : '') + (isDone(r) ? ' done' : ''),
+                         (st || i===0) ? (r.title || '제목 없음') : '\u00a0');
+          bar.style.setProperty('--c', colorOf(r));
+          bar.title = `${r.title || '제목 없음'} · ${rangeLbl(r)} — 문서 열기`;
+          bar.onclick = e => { e.stopPropagation(); openDoc(r.id); };
+          cell.append(bar);
+        }
+        const all = eventsOn(ds).filter(e => !isRange(e)), evs = all.filter(onCal), hid = all.filter(e => !onCal(e));
         evs.slice(0,4).forEach(ev => cell.append(chip(ev)));
         if(evs.length > 4){ const mo = el('button','cal-more', `+${evs.length-4}개 더`); mo.onclick = () => setView('day', d); cell.append(mo); }
         if(hid.length){
@@ -847,7 +892,7 @@ async function renderMonthly(){
       }
       rowStart = addD(rowStart, 7);
     }
-    calCard.append(cal, el('div','cal-hint','달력에는 시간이 있거나 프로젝트에 묶인 할 일만 보여요 · 날짜 숫자 → 데일리 · 주차 → 위클리 · + → 할 일 추가'));
+    calCard.append(cal, el('div','cal-hint','달력에는 시간·기간이 있거나 프로젝트에 묶인 할 일만 보여요 · 날짜 숫자 → 데일리 · 주차 → 위클리 · + → 할 일 추가'));
     wrap.append(side, calCard);
     return wrap;
   }
@@ -958,7 +1003,7 @@ async function renderDaily(){
   g.append(taBox('ta', data.goal, v => { data.goal = v; save(key,data); }, '오늘 붙잡을 말씀 한 구절'));
 
   const td = el('div','card d-todo');
-  td.append(el('div','lbl','To Do'), el('div','lbl-sub','할 일 · 눌러서 문서 열기 · 시간이나 프로젝트를 넣으면 달력에도 표시'));
+  td.append(el('div','lbl','To Do'), el('div','lbl-sub','할 일 · 눌러서 문서 열기 · 시간·기간·프로젝트를 넣으면 달력에도 표시'));
   const evl = el('div','evlist');
   const evs = eventsOn(ds);
   if(!evs.length) evl.append(el('div','empty','할 일이 없어요'));
@@ -1040,20 +1085,24 @@ function projCard(p){
   const bar = el('div','pbar'); const bi = el('i'); bi.style.width = pr.pct + '%'; bar.append(bi);
   c.append(t, bar, el('div','ps', `${pr.pct}% · ${pr.text}`));
   const t0 = iso(todayD());
-  const nxt = eventsOfProject(p.id).find(e => !isDone(e) && e.date && e.date >= t0);
+  const nxt = eventsOfProject(p.id).find(e => !isDone(e) && e.date && endOf(e) >= t0);
   c.append(el('div','ps', nxt ? `다음 · ${fmtMD(nxt.date)} ${nxt.title}` : (p.end ? `마감 · ${fmtMD(p.end)}` : '예정된 할 일 없음')));
   c.onclick = () => openDoc(p.id);
   return c;
 }
 function dateGroups(list, parent){
   const groups = {};
-  list.forEach(e => { (groups[e.date || ''] = groups[e.date || ''] || []).push(e); });
+  const t0g = iso(todayD());
+  list.forEach(e => {
+    const k = (isRange(e) && e.date < t0g && endOf(e) >= t0g) ? t0g : (e.date || '');   // 이미 시작된 기간은 오늘에 묶음
+    (groups[k] = groups[k] || []).push(e);
+  });
   Object.keys(groups).sort().forEach(ds => {
     const g = el('div','dgroup');
     const h = el('div','dg-h'); h.append(el('b', null, ds ? fmtMD(ds) : '날짜 미정'));
     if(ds){ const go = el('button','sbtn','데일리 ›'); go.onclick = () => setView('day', parseISO(ds)); h.append(go); }
     g.append(h);
-    const l = el('div','evlist'); groups[ds].sort(byTime).forEach(e => l.append(itemRow(e, {big:true, proj:true})));
+    const l = el('div','evlist'); groups[ds].sort(dayOrder).forEach(e => l.append(itemRow(e, {big:true, proj:true})));
     g.append(l); parent.append(g);
   });
 }
@@ -1087,9 +1136,9 @@ async function renderDocsView(){
       if(!evs.length) body.append(el('div','empty','없음'));
       dateGroups(evs, body);
     }else{
-      const over = evs.filter(e => e.date && e.date < t0 && !isDone(e));
+      const over = evs.filter(e => e.date && endOf(e) < t0 && !isDone(e));
       if(over.length){ body.append(el('div','sec-t','지난 미완료 할 일')); dateGroups(over, body); }
-      const up = evs.filter(e => e.date && e.date >= t0 && e.date <= t14);
+      const up = evs.filter(e => e.date && endOf(e) >= t0 && e.date <= t14);
       body.append(el('div','sec-t','앞으로 2주 할 일'));
       if(!up.length) body.append(el('div','empty','예정된 할 일이 없어요'));
       dateGroups(up, body);
@@ -1195,10 +1244,25 @@ function renderPanel(focusTitle, resetScroll){
   if(d.type === 'event'){
     const r1 = el('div','row');
     const di = el('input'); di.type = 'date'; di.value = d.date;
-    di.onchange = () => { d.date = di.value; touch(true); };
+    di.onchange = () => { d.date = di.value; if(d.endDate && d.endDate <= d.date) d.endDate = iso(addD(parseISO(d.date), 1)); touch(true); };
     const ti = el('input'); ti.type = 'time'; ti.value = d.time;
     ti.onchange = () => { d.time = ti.value; touch(true); };
-    r1.append(di, ti); row('날짜', r1);
+    const rg = el('label','rng-tg'); const cb = el('input'); cb.type = 'checkbox'; cb.checked = !!d.endDate;
+    cb.onchange = () => {
+      if(cb.checked){ if(!d.date) d.date = iso(todayD()); d.endDate = iso(addD(parseISO(d.date), 1)); }
+      else d.endDate = '';
+      touch(true);
+    };
+    rg.append(cb, document.createTextNode('기간'));
+    r1.append(di, ti, rg); row(d.endDate ? '시작' : '날짜', r1);
+    if(d.endDate){
+      const r1b = el('div','row');
+      const de = el('input'); de.type = 'date'; de.value = d.endDate; de.min = iso(addD(parseISO(d.date), 1));
+      de.onchange = () => { d.endDate = (de.value && de.value > d.date) ? de.value : iso(addD(parseISO(d.date), 1)); touch(true); };
+      r1b.append(de);
+      if(isRange(d)) r1b.append(el('span','small', `${rangeDays(d)}일간`));
+      row('종료', r1b);
+    }
     row('상태', seg(d.status, EV_ST, k => { d.status = k; touch(true); }));
     const r2 = el('div','row');
     const ps = el('select');
@@ -1228,13 +1292,13 @@ function renderPanel(focusTitle, resetScroll){
     row('색상', r2);
   }
   b.append(meta);
-  if(d.type === 'event') b.append(el('div','oncal-note', onCal(d) ? '먼슬리 달력에 표시되는 할 일이에요' : '시간이나 프로젝트를 넣으면 먼슬리 달력에도 표시돼요'));
+  if(d.type === 'event') b.append(el('div','oncal-note', onCal(d) ? '먼슬리 달력에 표시되는 할 일이에요' : '시간·기간·프로젝트를 넣으면 먼슬리 달력에도 표시돼요'));
 
   if(d.type === 'event' && d.date){
     const acts = el('div','dp-acts');
     const gd = el('button','sbtn','데일리 열기 ›'); gd.onclick = () => { const dd = parseISO(d.date); closeDoc(); setView('day', dd); };
     const gw = el('button','sbtn','위클리 ›'); gw.onclick = () => { const dd = parseISO(d.date); closeDoc(); setView('week', dd); };
-    const gc = el('a','sbtn','Google 캘린더에 추가 ↗'); gc.href = gcalUrl(d.title, d.date, d.time); gc.target = '_blank'; gc.rel = 'noopener';
+    const gc = el('a','sbtn','Google 캘린더에 추가 ↗'); gc.href = gcalUrl(d.title, d.date, d.time, d.endDate); gc.target = '_blank'; gc.rel = 'noopener';
     acts.append(gd, gw, gc); b.append(acts);
   }
 
