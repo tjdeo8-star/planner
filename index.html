@@ -49,6 +49,7 @@ header{position:sticky;top:0;z-index:20;background:rgba(255,255,255,.94);
 .tools{display:flex;align-items:center;gap:6px}
 .more{display:none}
 #savestat{font-size:10.5px;color:var(--dim);min-width:46px;text-align:right}
+#acct{max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #bnav{display:none}
 
 /* ---------- layout ---------- */
@@ -324,6 +325,7 @@ details.card[open] summary{margin-bottom:8px}
   .tools.open{display:flex}
   .tools .sbtn{padding:11px 12px;font-size:14px;text-align:left}
   #savestat{text-align:left;padding:4px 4px 0}
+  #acct{padding:2px 4px 4px;max-width:none}
   main{padding:10px 10px calc(84px + env(safe-area-inset-bottom))}
   #bnav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:30;background:rgba(255,255,255,.96);
     backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border-top:1px solid var(--line);
@@ -374,7 +376,9 @@ details.card[open] summary{margin-bottom:8px}
   </div>
   <button class="sbtn more" id="more" aria-label="메뉴">⋯</button>
   <div class="tools" id="tools">
-    <button class="sbtn" id="gd" title="Google Drive와 연결해 기기 간 자동 동기화">Drive 연결</button>
+    <span id="acct" class="small" hidden></span>
+    <button class="sbtn" id="gd" title="구글 계정으로 로그인해 기기 간 자동 동기화">Drive 로그인</button>
+    <button class="sbtn" id="gout" hidden>로그아웃</button>
     <button class="sbtn" id="exp" title="백업 내보내기">백업</button>
     <button class="sbtn" id="imp" title="백업 파일 불러오기">복원</button>
     <input type="file" id="impfile" accept="application/json,.json" hidden>
@@ -400,7 +404,6 @@ details.card[open] summary{margin-bottom:8px}
       <button class="pbtn" id="dlg-dl">파일로 저장</button>
       <button class="pbtn" id="dlg-copy">복사</button>
       <button class="pbtn" id="dlg-restore">이 내용으로 복원</button>
-      <button class="pbtn" id="dlg-gout">구글 연결 해제</button>
       <button class="pbtn" id="dlg-close">닫기</button>
     </div>
   </div>
@@ -419,7 +422,7 @@ catch(e){ try{ if(window.storage) backend = 'claude'; }catch(e2){} }
 
 const TS_KEY = 'pl:__ts';
 let tsMap = {};
-const G = { token:null, tokenAt:0, fileId:null, timer:null, busy:false, connected:false };
+const G = { token:null, exp:0, fileId:null, timer:null, busy:false, connected:false };
 const BK_LABEL = {local:'이 기기의 브라우저에 저장됩니다', claude:'Claude 계정 저장소에 저장됩니다', mem:'창을 닫으면 사라집니다 — 백업을 이용하세요'};
 
 function setStat(s){
@@ -466,7 +469,9 @@ async function flushKey(k){
     else setStat('mem');
   }catch(e){ setStat('fail'); }
 }
+let wiping = false;
 function flushAll(){
+  if(wiping) return;
   Object.keys(pending).forEach(k => flushKey(k));
   mem[TS_KEY] = JSON.stringify(tsMap); rawWrite(TS_KEY, mem[TS_KEY]);
 }
@@ -1532,48 +1537,101 @@ document.getElementById('impfile').onchange = e => {
    Google Drive 동기화 — 드라이브의 앱 전용 숨김 공간에 planner-data.json 하나로 저장
    병합 규칙: 항목(날짜·주·월·문서)별로 더 최근에 수정한 쪽이 이김
    ===================================================================== */
-const gdBtn = document.getElementById('gd');
+/* ---------- 로그인 (구글 OAuth 리디렉트 방식: 팝업 없이, 열 때마다 자동 로그인) ---------- */
+const SCOPE = 'openid email https://www.googleapis.com/auth/drive.appdata';
+const K = { tok:'pl:__tok', rem:'pl:__rem', need:'pl:__need', email:'pl:__email', acct:'pl:__acct', st:'pl:__oauthst', last:'pl:__lastsilent' };
+const lsGet = k => { try{ return LS ? LS.getItem(k) : null; }catch(e){ return null; } };
+const lsSet = (k, v) => { try{ if(LS) LS.setItem(k, v); }catch(e){} };
+const lsDel = k => { try{ if(LS) LS.removeItem(k); }catch(e){} };
+const REDIR = location.origin + location.pathname.replace(/index\.html$/, '');
+const canAuth = () => /^https?:$/.test(location.protocol) && !!LS;
+const tokOK = () => !!G.token && G.exp - Date.now() > 90000;
+const remembered = () => lsGet(K.rem) === '1';
+
+const gdBtn = document.getElementById('gd'), goutBtn = document.getElementById('gout'), acctEl = document.getElementById('acct');
 function setGBtn(state){
+  const email = lsGet(K.email) || '';
+  acctEl.hidden = !(remembered() && email); acctEl.textContent = email;
+  goutBtn.hidden = !remembered();
+  goutBtn.title = email ? email + ' 에서 로그아웃 · 계정 바꾸기' : '로그아웃 · 계정 바꾸기';
   if(state === 'busy'){ gdBtn.textContent = '동기화 중…'; return; }
-  if(state === 'fail'){ gdBtn.textContent = 'Drive !'; gdBtn.title = '동기화 실패 — 다시 눌러 재시도'; return; }
-  gdBtn.textContent = G.connected ? 'Drive ✓' : 'Drive 연결';
-  gdBtn.title = G.connected ? '눌러서 지금 동기화' : 'Google Drive와 연결해 기기 간 자동 동기화';
+  if(state === 'fail'){ gdBtn.textContent = 'Drive !'; gdBtn.title = '동기화 실패 — 눌러서 재시도'; return; }
+  if(tokOK()){ gdBtn.textContent = 'Drive ✓'; gdBtn.title = (email ? email + ' · ' : '') + '눌러서 지금 동기화'; }
+  else if(remembered()){ gdBtn.textContent = 'Drive 다시 연결'; gdBtn.title = '로그인이 만료됐어요 — 눌러서 다시 연결'; }
+  else { gdBtn.textContent = 'Drive 로그인'; gdBtn.title = '구글 계정으로 로그인해 기기 간 자동 동기화'; }
 }
-function loadGsi(){
-  return new Promise((res, rej) => {
-    if(window.google && google.accounts && google.accounts.oauth2) return res();
-    const sc = document.createElement('script');
-    sc.src = 'https://accounts.google.com/gsi/client';
-    sc.onload = () => res(); sc.onerror = () => rej(new Error('gsi'));
-    document.head.append(sc);
-  });
+function startAuth(mode){
+  // mode: 'silent'(화면 없이 자동) · 'login'(기억된 계정으로) · 'select'(계정 고르기)
+  if(!canAuth()){ alert('구글 로그인은 GitHub에 올린 플래너 주소에서만 돼요.'); return; }
+  flushAll();
+  const st = uid();
+  lsSet(K.st, JSON.stringify({st, view, cur: iso(cur), sel: selDate, doc: panelId || ''}));
+  const p = new URLSearchParams({client_id: GDRIVE_CLIENT_ID, redirect_uri: REDIR, response_type: 'token',
+    scope: SCOPE, include_granted_scopes: 'true', state: st});
+  const hint = lsGet(K.email);
+  if(mode === 'select') p.set('prompt', 'select_account');
+  else if(hint) p.set('login_hint', hint);
+  if(mode === 'silent'){ p.set('prompt', 'none'); lsSet(K.last, String(Date.now())); }
+  const url = 'https://accounts.google.com/o/oauth2/v2/auth?' + p.toString();
+  if(mode === 'silent') location.replace(url); else location.href = url;
 }
-let tokenClient = null;
-async function gConnect(){
-  if(!GDRIVE_CLIENT_ID){ alert('구글 드라이브 동기화용 클라이언트 ID가 비어 있어요.'); return false; }
-  try{ await loadGsi(); }
-  catch(e){ alert('구글 로그인 스크립트를 불러올 수 없어요.\n(GitHub에 올린 플래너 주소에서 열어주세요)'); return false; }
-  if(!tokenClient){
-    tokenClient = google.accounts.oauth2.initTokenClient({
-      client_id: GDRIVE_CLIENT_ID, scope: 'https://www.googleapis.com/auth/drive.appdata', callback: () => {}
-    });
+function trySilent(){
+  // 기억된 계정이 있고, 직전에 실패하지 않았고, 2분 안에 시도한 적이 없을 때만 자동 로그인
+  if(!canAuth() || !remembered() || lsGet(K.need) === '1') return false;
+  if(Date.now() - Number(lsGet(K.last) || 0) < 120000) return false;
+  startAuth('silent'); return true;
+}
+function readAuthReturn(){
+  const h = location.hash;
+  if(!/(^#|&)(access_token|error)=/.test(h)) return null;
+  const q = new URLSearchParams(h.slice(1));
+  let saved = null; try{ saved = JSON.parse(lsGet(K.st) || 'null'); }catch(e){}
+  lsDel(K.st);
+  try{ history.replaceState(null, '', location.pathname + location.search); }catch(e){}
+  if(!saved || q.get('state') !== saved.st) return {bad:true};
+  if(saved.view) view = saved.view;
+  if(saved.cur){ const c = parseISO(saved.cur); if(c) cur = c; }
+  if(saved.sel) selDate = saved.sel;
+  if(q.get('error')) return {error: q.get('error'), doc: saved.doc};
+  return {token: q.get('access_token'), exp: Date.now() + (Number(q.get('expires_in')) || 3600) * 1000, doc: saved.doc};
+}
+async function fetchEmail(){
+  try{
+    const r = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {headers:{Authorization: 'Bearer ' + G.token}});
+    if(r.ok){ const j = await r.json(); if(j.email) return j.email; }
+  }catch(e){}
+  return '';
+}
+function localDataKeys(){
+  const ks = [];
+  try{ for(let i=0;i<LS.length;i++){ const k = LS.key(i); if(k && k.indexOf('pl:') === 0 && k.indexOf('pl:__') !== 0) ks.push(k); } }catch(e){}
+  return ks;
+}
+function wipeLocalData(all){
+  // all=true: 로그인 정보까지 전부 / false: 플래너 내용만
+  const ks = [];
+  try{ for(let i=0;i<LS.length;i++){ const k = LS.key(i); if(k && k.indexOf('pl:') === 0) ks.push(k); } }catch(e){}
+  ks.forEach(k => { if(all || k.indexOf('pl:__') !== 0 || k === TS_KEY) lsDel(k); });
+  Object.keys(mem).forEach(k => delete mem[k]);
+  Object.keys(pending).forEach(k => { clearTimeout(pending[k]); delete pending[k]; });
+  clearTimeout(tsTimer);
+  tsMap = {}; DOCS = {}; G.fileId = null;
+}
+async function afterLogin(email){
+  if(email) lsSet(K.email, email);
+  const owner = lsGet(K.acct);
+  if(email && owner && owner !== email && localDataKeys().length){
+    const merge = confirm(`이 기기에는 ${owner} 계정의 플래너 내용이 있어요.\n\n확인: ${email} 계정 드라이브와 합치기\n취소: 이 기기 내용을 지우고 ${email} 계정 내용만 불러오기 (${owner} 계정 내용은 그 계정 드라이브에 남아 있어요)`);
+    if(!merge) wipeLocalData(false);
   }
-  const tok = await new Promise(res => {
-    tokenClient.callback = t => res(t);
-    try{ tokenClient.requestAccessToken({prompt: ''}); }catch(e){ res(null); }
-  });
-  if(tok && tok.access_token){ G.token = tok.access_token; G.tokenAt = Date.now(); G.connected = true; setGBtn(); return true; }
-  return false;
+  if(email) lsSet(K.acct, email);
 }
 async function gFetch(url, opts){
+  if(!tokOK()){ G.token = null; throw new Error('auth'); }
   opts = opts || {};
   opts.headers = Object.assign({Authorization: 'Bearer ' + G.token}, opts.headers || {});
-  let r = await fetch(url, opts);
-  if(r.status === 401){
-    if(!await gConnect()) throw new Error('auth');
-    opts.headers.Authorization = 'Bearer ' + G.token;
-    r = await fetch(url, opts);
-  }
+  const r = await fetch(url, opts);
+  if(r.status === 401){ G.token = null; lsDel(K.tok); throw new Error('auth'); }
   if(!r.ok) throw new Error('drive ' + r.status);
   return r;
 }
@@ -1599,13 +1657,14 @@ async function gUpload(id, obj){
   return (await r.json()).id;
 }
 async function gSync(){
-  if(!G.connected){ if(!await gConnect()) return; }
-  if(G.busy) return;
+  if(!tokOK()){ setGBtn(); return false; }
+  if(G.busy) return false;
   G.busy = true; setGBtn('busy');
+  let ok = false;
   try{
     if(!G.fileId) G.fileId = await gFindFile();
     let remote = null;
-    if(G.fileId){ try{ remote = await (await gFetch('https://www.googleapis.com/drive/v3/files/' + G.fileId + '?alt=media')).json(); }catch(e){ remote = null; } }
+    if(G.fileId){ try{ remote = await (await gFetch('https://www.googleapis.com/drive/v3/files/' + G.fileId + '?alt=media')).json(); }catch(e){ if(e.message === 'auth') throw e; remote = null; } }
     const localAll = (await collectAll()).data;
     const rData = (remote && remote.data) || {}, rTs = (remote && remote.ts) || {};
     const merged = {}, mTs = {};
@@ -1623,39 +1682,83 @@ async function gSync(){
     }
     mem[TS_KEY] = JSON.stringify(tsMap); rawWrite(TS_KEY, mem[TS_KEY]);
     G.fileId = await gUpload(G.fileId, {app:'planner', version:3, updated:new Date().toISOString(), ts:mTs, data:merged});
-    setGBtn();
+    ok = true; setGBtn();
     if(pulled){ await loadDocs(); await migrateLegacy(); render(); if(panelId){ if(DOCS[panelId]) renderPanel(); else closeDoc(); } }
-  }catch(e){ setGBtn('fail'); }
+  }catch(e){ setGBtn(e.message === 'auth' ? '' : 'fail'); }
   finally{ G.busy = false; }
+  return ok;
 }
 function gdriveScheduleSync(){
-  if(!G.connected) return;
+  if(!tokOK()) return;                // 로그인이 만료됐으면 내용은 이 기기에 저장해 두고, 다음 로그인 때 함께 올림
   clearTimeout(G.timer);
   G.timer = setTimeout(() => gSync(), 4000);
 }
-gdBtn.onclick = () => { closeTools(); gSync(); };
-document.addEventListener('visibilitychange', () => {
-  // 앱으로 돌아왔을 때 로그인이 유효하면 다른 기기 변경사항을 자동으로 받아옴
-  if(document.visibilityState === 'visible' && G.connected && Date.now() - G.tokenAt < 50*60*1000) gSync();
-});
-document.getElementById('dlg-gout').onclick = () => {
-  if(!G.connected){ alert('현재 구글에 연결되어 있지 않아요.'); return; }
-  try{ if(window.google) google.accounts.oauth2.revoke(G.token, () => {}); }catch(e){}
-  G.token = null; G.connected = false; G.fileId = null; setGBtn();
-  alert('구글 드라이브 연결이 해제됐어요. 데이터는 이 기기와 드라이브에 그대로 남아 있습니다.');
+gdBtn.onclick = () => {
+  closeTools();
+  if(tokOK()){ gSync(); return; }
+  lsDel(K.need);
+  startAuth(remembered() && lsGet(K.email) ? 'login' : 'select');
 };
+async function logout(){
+  closeTools();
+  const email = lsGet(K.email) || '이 계정';
+  if(!confirm(`${email} 에서 로그아웃할까요?\n로그아웃하면 다음에 열 때 자동으로 로그인되지 않아요.`)) return;
+  let synced = false;
+  if(tokOK()) synced = await gSync();
+  let clear = confirm('이 기기에 저장된 플래너 내용도 지울까요?\n\n확인: 지우기 — 다른 계정으로 바꿀 때 권장 (내용은 구글 드라이브에 남아 있어서 다시 로그인하면 불러와요)\n취소: 이 기기에 남겨두기');
+  if(clear && !synced){
+    clear = confirm('마지막 동기화를 확인하지 못했어요. 지금 지우면 드라이브에 아직 올라가지 않은 최근 내용이 사라질 수 있어요.\n그래도 지울까요?');
+  }
+  G.token = null; G.exp = 0; G.fileId = null; clearTimeout(G.timer);
+  [K.tok, K.rem, K.need, K.email, K.last].forEach(lsDel);
+  if(clear){ wipeLocalData(true); wiping = true; location.replace(REDIR); return; }
+  setGBtn();
+  alert('로그아웃했어요. 다른 계정으로 쓰려면 메뉴에서 Drive 로그인을 누르세요.');
+}
+goutBtn.onclick = logout;
+function onResume(){
+  if(document.visibilityState !== 'visible') return;
+  if(tokOK()){ gSync(); return; }
+  const ae = document.activeElement;
+  const typing = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA');
+  if(!typing) trySilent();          // 앱으로 돌아왔는데 로그인이 만료됐으면 자동으로 다시 로그인
+}
+document.addEventListener('visibilitychange', onResume);
+window.addEventListener('pageshow', e => { if(e.persisted) onResume(); });
 
 /* =====================================================================
    시작
    ===================================================================== */
 (async () => {
   setStat('');
+  // 1) 구글 로그인에서 돌아온 경우 처리
+  const ret = readAuthReturn();
+  let reopen = '';
+  if(ret && ret.token){
+    G.token = ret.token; G.exp = ret.exp;
+    lsSet(K.tok, JSON.stringify({t: G.token, exp: G.exp}));
+    lsSet(K.rem, '1'); lsDel(K.need); lsDel(K.last);
+    reopen = ret.doc || '';
+  }else if(ret && ret.error){
+    lsSet(K.need, '1');                 // 자동 로그인이 안 되면 버튼으로 한 번 로그인
+    reopen = ret.doc || '';
+  }else{
+    // 2) 저장된 로그인이 아직 유효하면 그대로 사용, 만료됐으면 자동 로그인
+    try{ const t = JSON.parse(lsGet(K.tok) || 'null'); if(t && t.t){ G.token = t.t; G.exp = t.exp || 0; } }catch(e){}
+    if(!tokOK()){ G.token = null; if(trySilent()) return; }
+  }
+  G.connected = tokOK();
+  setGBtn();
+  if(ret && ret.token) await afterLogin(await fetchEmail());
   await loadTs();
   await loadDocs();
   await migrateLegacy();
   await render();
   const m = location.hash.match(/^#doc\/(.+)$/);
-  if(m && DOCS[m[1]]) showPanel(m[1]);
+  if(reopen && DOCS[reopen]) showPanel(reopen);
+  else if(m && DOCS[m[1]]) showPanel(m[1]);
+  setGBtn();
+  if(tokOK()) gSync();
 })();
 </script>
 </body>
